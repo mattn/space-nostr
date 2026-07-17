@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Space Nostr — wss://yabu.me</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; overflow: hidden;
+    background: #000; color: #fff;
+    font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  }
+  #info {
+    position: fixed; top: 12px; left: 14px; z-index: 10;
+    font-size: 12px; color: #8af; text-shadow: 0 0 6px #000;
+    pointer-events: none;
+  }
+  #info b { color: #fff; }
+  #status {
+    position: fixed; bottom: 10px; left: 14px; z-index: 10;
+    font-size: 11px; color: #6a8; text-shadow: 0 0 6px #000;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="info"><b>Space Nostr</b> — wss://yabu.me</div>
+<div id="status">connecting…</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- Three.js setup ----------
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000010, 0.0012);
+
+const camera = new THREE.PerspectiveCamera(
+  70, window.innerWidth / window.innerHeight, 0.1, 5000
+);
+camera.position.set(0, 0, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------- starfield ----------
+function makeStars(count, spread, size, color) {
+  const geo = new THREE.BufferGeometry();
+  const positions = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    positions[i * 3 + 0] = (Math.random() - 0.5) * spread;
+    positions[i * 3 + 1] = (Math.random() - 0.5) * spread;
+    positions[i * 3 + 2] = (Math.random() - 0.5) * spread;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const mat = new THREE.PointsMaterial({
+    color, size, sizeAttenuation: true,
+    transparent: true, opacity: 0.9, depthWrite: false
+  });
+  return new THREE.Points(geo, mat);
+}
+scene.add(makeStars(2000, 4000, 2.0, 0xffffff));
+scene.add(makeStars(800,  3000, 3.5, 0x88aaff));
+scene.add(makeStars(400,  2500, 4.5, 0xffaa88));
+
+// distant nebula glow
+const nebulaGeo = new THREE.SphereGeometry(2200, 32, 32);
+const nebulaMat = new THREE.MeshBasicMaterial({
+  color: 0x1a0a3a, side: THREE.BackSide, transparent: true, opacity: 0.4
+});
+scene.add(new THREE.Mesh(nebulaGeo, nebulaMat));
+
+// ---------- comment cards ----------
+const activeCards = [];
+const SPEED = 220; // units per second
+const SPAWN_Z = -1800;
+const DESPAWN_Z = 180;
+
+function wrapText(ctx, text, maxWidth) {
+  const lines = [];
+  let line = '';
+  for (const ch of text) {
+    if (ch === '\n') { lines.push(line); line = ''; continue; }
+    const test = line + ch;
+    if (ctx.measureText(test).width > maxWidth && line.length > 0) {
+      lines.push(line);
+      line = ch;
+    } else {
+      line = test;
+    }
+    if (lines.length >= 6) break;
+  }
+  if (line && lines.length < 6) lines.push(line);
+  return lines;
+}
+
+function makeCardTexture(name, body, avatarImg) {
+  const W = 1024, H = 384;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // background panel — glassy dark
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, 'rgba(20, 30, 60, 0.92)');
+  grad.addColorStop(1, 'rgba(10, 15, 40, 0.92)');
+  ctx.fillStyle = grad;
+  roundRect(ctx, 8, 8, W - 16, H - 16, 28);
+  ctx.fill();
+
+  // border glow
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(120, 180, 255, 0.85)';
+  roundRect(ctx, 8, 8, W - 16, H - 16, 28);
+  ctx.stroke();
+
+  // avatar circle
+  const ax = 70, ay = 70, ar = 80;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(ax + ar, ay + ar, ar, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+  if (avatarImg && avatarImg.complete && avatarImg.naturalWidth > 0) {
+    ctx.drawImage(avatarImg, ax, ay, ar * 2, ar * 2);
+  } else {
+    ctx.fillStyle = '#446';
+    ctx.fillRect(ax, ay, ar * 2, ar * 2);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 80px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText((name || '?').charAt(0).toUpperCase(), ax + ar, ay + ar);
+  }
+  ctx.restore();
+
+  // avatar ring
+  ctx.beginPath();
+  ctx.arc(ax + ar, ay + ar, ar + 2, 0, Math.PI * 2);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(180, 220, 255, 0.9)';
+  ctx.stroke();
+
+  // name
+  ctx.fillStyle = '#9cf';
+  ctx.font = 'bold 38px sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(truncate(name || 'anonymous', 32), 250, 50);
+
+  // body
+  ctx.fillStyle = '#fff';
+  ctx.font = '34px sans-serif';
+  const lines = wrapText(ctx, body || '', W - 280);
+  let ty = 110;
+  for (const ln of lines) {
+    ctx.fillText(ln, 250, ty);
+    ty += 44;
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y,     x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x,     y + h, r);
+  ctx.arcTo(x,     y + h, x,     y,     r);
+  ctx.arcTo(x,     y,     x + w, y,     r);
+  ctx.closePath();
+}
+
+function truncate(s, n) {
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+function spawnCard(name, body, avatarImg) {
+  const tex = makeCardTexture(name, body, avatarImg);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false
+  });
+  const w = 220, h = 82;
+  const geo = new THREE.PlaneGeometry(w, h);
+  const mesh = new THREE.Mesh(geo, mat);
+
+  // randomize x/y around center, leaving a clear flight path
+  const angle = Math.random() * Math.PI * 2;
+  const radius = 40 + Math.random() * 180;
+  mesh.position.set(
+    Math.cos(angle) * radius,
+    Math.sin(angle) * radius * 0.6,
+    SPAWN_Z + (Math.random() - 0.5) * 200
+  );
+  mesh.rotation.z = (Math.random() - 0.5) * 0.25;
+  scene.add(mesh);
+
+  const card = {
+    mesh, tex,
+    vx: (Math.random() - 0.5) * 4,
+    vy: (Math.random() - 0.5) * 3,
+    spin: (Math.random() - 0.5) * 0.2,
+    dead: false
+  };
+  activeCards.push(card);
+  return card;
+}
+
+// ---------- animation ----------
+let last = performance.now();
+function animate(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  // gentle camera drift gives a sense of forward motion
+  scene.rotation.z += dt * 0.01;
+
+  for (let i = activeCards.length - 1; i >= 0; i--) {
+    const c = activeCards[i];
+    c.mesh.position.z += SPEED * dt;
+    c.mesh.position.x += c.vx * dt;
+    c.mesh.position.y += c.vy * dt;
+    c.mesh.rotation.z += c.spin * dt;
+
+    // fade out near the camera
+    const z = c.mesh.position.z;
+    if (z > 0) {
+      c.mesh.material.opacity = Math.max(0, 1 - z / DESPAWN_Z);
+    }
+
+    if (z > DESPAWN_Z) {
+      c.dead = true;
+      scene.remove(c.mesh);
+      c.mesh.geometry.dispose();
+      c.mesh.material.dispose();
+      c.tex.dispose();
+      activeCards.splice(i, 1);
+    }
+  }
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+// ---------- Nostr ----------
+const RELAY = 'wss://yabu.me';
+const statusEl = document.getElementById('status');
+
+const profileCache = new Map();   // pubkey -> {name, picture}
+const avatarCache  = new Map();   // url    -> HTMLImageElement
+const pendingEvents = [];          // events awaiting profile resolution
+const requestedProfiles = new Set();
+
+function loadAvatar(url) {
+  if (!url) return null;
+  if (avatarCache.has(url)) return avatarCache.get(url);
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.src = url;
+  avatarCache.set(url, img);
+  return img;
+}
+
+function shortPubkey(pk) {
+  return pk ? pk.slice(0, 8) + '…' + pk.slice(-4) : 'anon';
+}
+
+function presentEvent(ev) {
+  const prof = profileCache.get(ev.pubkey) || {};
+  const name = prof.name || prof.display_name || shortPubkey(ev.pubkey);
+  const img = loadAvatar(prof.picture);
+  const card = spawnCard(name, ev.content || '', img);
+  // avatar not loaded yet — redraw this card's texture once it arrives
+  if (img && !img.complete) {
+    img.addEventListener('load', () => {
+      if (card.dead) return;
+      const newTex = makeCardTexture(name, ev.content || '', img);
+      card.tex.dispose();
+      card.tex = newTex;
+      card.mesh.material.map = newTex;
+      card.mesh.material.needsUpdate = true;
+    }, { once: true });
+  }
+}
+
+let ws;
+function connect() {
+  statusEl.textContent = 'connecting to ' + RELAY + '…';
+  ws = new WebSocket(RELAY);
+
+  ws.addEventListener('open', () => {
+    statusEl.textContent = 'connected — subscribing';
+    // recent notes
+    const sinceNow = Math.floor(Date.now() / 1000);
+    ws.send(JSON.stringify(['REQ', 'notes', {
+      kinds: [1], limit: 30, since: sinceNow - 60 * 5
+    }]));
+    // live stream
+    ws.send(JSON.stringify(['REQ', 'live', {
+      kinds: [1], since: sinceNow
+    }]));
+  });
+
+  ws.addEventListener('message', (msgEv) => {
+    let m;
+    try { m = JSON.parse(msgEv.data); } catch { return; }
+    if (!Array.isArray(m)) return;
+
+    if (m[0] === 'EVENT') {
+      const sub = m[1];
+      const ev  = m[2];
+      if (!ev || typeof ev !== 'object') return;
+
+      if (ev.kind === 1) {
+        // request author's profile if we don't have it
+        if (!profileCache.has(ev.pubkey) && !requestedProfiles.has(ev.pubkey)) {
+          requestedProfiles.add(ev.pubkey);
+          ws.send(JSON.stringify(['REQ', 'p:' + ev.pubkey.slice(0, 8), {
+            authors: [ev.pubkey], kinds: [0], limit: 1
+          }]));
+          pendingEvents.push({ ev, t: performance.now() });
+          // resolve after a short grace period regardless
+          setTimeout(() => {
+            const idx = pendingEvents.findIndex(p => p.ev.id === ev.id);
+            if (idx >= 0) {
+              pendingEvents.splice(idx, 1);
+              presentEvent(ev);
+            }
+          }, 1200);
+        } else {
+          presentEvent(ev);
+        }
+        statusEl.textContent = 'live — ' + activeCards.length + ' on screen';
+      } else if (ev.kind === 0) {
+        try {
+          const meta = JSON.parse(ev.content);
+          profileCache.set(ev.pubkey, meta);
+        } catch {
+          profileCache.set(ev.pubkey, {});
+        }
+        // flush any pending events for this pubkey
+        for (let i = pendingEvents.length - 1; i >= 0; i--) {
+          if (pendingEvents[i].ev.pubkey === ev.pubkey) {
+            const { ev: pe } = pendingEvents.splice(i, 1)[0];
+            presentEvent(pe);
+          }
+        }
+        // close profile sub
+        if (sub && sub.startsWith('p:')) {
+          try { ws.send(JSON.stringify(['CLOSE', sub])); } catch {}
+        }
+      }
+    } else if (m[0] === 'EOSE') {
+      // end of stored events for a sub — keep live one open
+    } else if (m[0] === 'NOTICE') {
+      console.log('NOTICE', m[1]);
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    statusEl.textContent = 'disconnected — reconnecting in 3s';
+    setTimeout(connect, 3000);
+  });
+
+  ws.addEventListener('error', () => {
+    statusEl.textContent = 'connection error';
+  });
+}
+connect();
+</script>
+</body>
+</html>
